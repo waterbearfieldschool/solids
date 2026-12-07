@@ -1,0 +1,208 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Solids Kit Maker</title>
+<script src="solids-engine.js"></script>
+<style>
+  :root { --bg:#f6f4ee; --card:#fff; --ink:#1d2a22; --muted:#6b736d; --line:#d9d4c7; --accent:#2f6b4f; --warn:#9a5b00; }
+  @media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) { --bg:#171a18; --card:#212623; --ink:#e7ece8; --muted:#9aa49d; --line:#39413c; --accent:#6fc39a; --warn:#f0b45a; } }
+  :root[data-theme="dark"] { --bg:#171a18; --card:#212623; --ink:#e7ece8; --muted:#9aa49d; --line:#39413c; --accent:#6fc39a; --warn:#f0b45a; }
+  * { box-sizing:border-box; }
+  body { margin:0; background:var(--bg); color:var(--ink); font:15px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif; }
+  header { padding:18px 16px 6px; max-width:1200px; margin:0 auto; }
+  h1 { margin:0; font-size:22px; }
+  header p { margin:4px 0 0; color:var(--muted); }
+  main { max-width:1200px; margin:0 auto; padding:10px 16px 40px; display:grid; grid-template-columns:300px 1fr; gap:16px; }
+  @media (max-width:820px) { main { grid-template-columns:1fr; } }
+  .card { background:var(--card); border:1px solid var(--line); border-radius:12px; padding:14px; }
+  .shapes { display:grid; grid-template-columns:1fr 1fr; gap:6px; }
+  .shapes button { padding:8px 6px; border:1px solid var(--line); border-radius:8px; background:transparent; color:var(--ink); font:inherit; font-size:13px; cursor:pointer; }
+  .shapes button.on { background:var(--accent); border-color:var(--accent); color:#fff; }
+  label { display:flex; justify-content:space-between; align-items:center; gap:8px; margin:10px 0 0; font-size:14px; }
+  label span { color:var(--muted); }
+  input[type=number] { width:86px; padding:5px 6px; border:1px solid var(--line); border-radius:6px; background:var(--bg); color:var(--ink); font:inherit; }
+  input[type=range] { width:140px; }
+  h3 { margin:16px 0 0; font-size:13px; text-transform:uppercase; letter-spacing:.06em; color:var(--muted); }
+  .row { display:flex; gap:8px; margin-top:14px; flex-wrap:wrap; }
+  .btn { padding:9px 14px; border-radius:8px; border:none; background:var(--accent); color:#fff; font:inherit; font-weight:600; cursor:pointer; }
+  .btn.ghost { background:transparent; color:var(--accent); border:1px solid var(--accent); }
+  .views { display:grid; grid-template-columns:1fr 280px; gap:16px; }
+  @media (max-width:1000px) { .views { grid-template-columns:1fr; } }
+  .sheet { overflow:auto; background:#fff; border-radius:8px; border:1px solid var(--line); }
+  .sheet svg { display:block; width:100%; height:auto; }
+  .sheet polygon { stroke-width:.5; }  /* preview only; the downloaded file keeps 0.1 */
+  canvas { width:100%; height:auto; aspect-ratio:1; background:var(--bg); border-radius:8px; border:1px solid var(--line); touch-action:none; }
+  .stats { margin-top:10px; font-size:13px; color:var(--muted); }
+  .warn { color:var(--warn); font-weight:600; margin-top:6px; font-size:13px; }
+  .note { font-size:13px; color:var(--muted); margin-top:10px; }
+  .note b { color:var(--ink); }
+</style>
+</head>
+<body>
+<header>
+  <h1>Solids Kit Maker</h1>
+  <p>Flat-pack laser-cut kits for 3D solids: interlocking tabs, sized for your plywood.</p>
+</header>
+<main>
+  <section class="card" aria-label="Settings">
+    <div class="shapes" id="shapes"></div>
+    <div id="params"></div>
+    <h3>Material</h3>
+    <label>Thickness <span>mm</span><input type="number" id="t" value="3" step="0.1" min="1" max="12"></label>
+    <label>Kerf <span>mm, + = tighter</span><input type="number" id="kerf" value="0.1" step="0.02" min="-0.5" max="0.5"></label>
+    <label>Finger width <span>mm</span><input type="number" id="finger" value="9" step="1" min="3" max="40"></label>
+    <label>Sheet width <span>mm</span><input type="number" id="sheetW" value="300" step="10" min="100" max="1200"></label>
+    <label>Engrave labels <input type="checkbox" id="labels" checked></label>
+    <div class="row">
+      <button class="btn" id="dl">Download SVG</button>
+      <button class="btn ghost" id="dlAll">All shapes on one sheet</button>
+    </div>
+    <p class="note"><b>Red</b> = cut, <b>blue</b> = engrave. Each panel is numbered; edges with the same letter join together. Labels land on the inside. Cut one test joint first: if it's loose, raise the kerf.</p>
+  </section>
+
+  <section class="views">
+    <div class="card">
+      <div class="sheet" id="sheet"></div>
+      <div class="stats" id="stats"></div>
+      <div id="warns"></div>
+    </div>
+    <div class="card">
+      <canvas id="view" width="560" height="560" aria-label="3D preview"></canvas>
+      <p class="note">Drag to turn it. With more sides, the prism becomes a cylinder and the pyramid becomes a cone.</p>
+    </div>
+  </section>
+</main>
+
+<script>
+(function(){
+  const S = window.Solids;
+  const NICE = { size:"Size", width:"Width", depth:"Depth", height:"Height", side:"Side", radius:"Radius", sides:"Sides" };
+  let shape = "cube";
+  const state = {};
+  for (const k in S.SHAPES) state[k] = Object.assign({}, S.SHAPES[k].params);
+  try { const s = JSON.parse(localStorage.getItem("solids-kit") || "null"); if (s && s.state) { Object.assign(state, s.state); shape = s.shape || shape; } } catch (e) {}
+
+  const $ = (id) => document.getElementById(id);
+  const shapesEl = $("shapes"), paramsEl = $("params");
+
+  for (const k in S.SHAPES) {
+    const b = document.createElement("button");
+    b.textContent = S.SHAPES[k].label; b.dataset.k = k;
+    b.onclick = () => { shape = k; drawParams(); update(); };
+    shapesEl.appendChild(b);
+  }
+
+  function drawParams() {
+    [...shapesEl.children].forEach((b) => b.classList.toggle("on", b.dataset.k === shape));
+    paramsEl.innerHTML = "<h3>Size</h3>";
+    const p = state[shape];
+    for (const key in p) {
+      const lab = document.createElement("label");
+      if (key === "sides") {
+        lab.innerHTML = `${NICE[key]} <span id="sv">${p[key]}</span><input type="range" min="3" max="12" step="1" value="${p[key]}">`;
+        lab.querySelector("input").oninput = (e) => { p[key] = +e.target.value; lab.querySelector("#sv").textContent = p[key]; update(); };
+      } else {
+        lab.innerHTML = `${NICE[key] || key} <span>mm</span><input type="number" min="10" max="600" step="1" value="${p[key]}">`;
+        lab.querySelector("input").oninput = (e) => { const v = +e.target.value; if (v > 0) { p[key] = v; update(); } };
+      }
+      paramsEl.appendChild(lab);
+    }
+    if (shape === "tripyramid") {
+      const b = document.createElement("button");
+      b.className = "btn ghost"; b.style.marginTop = "10px"; b.textContent = "Make it regular (tetrahedron)";
+      b.onclick = () => { p.height = +(p.side * Math.sqrt(2 / 3)).toFixed(1); drawParams(); update(); };
+      paramsEl.appendChild(b);
+    }
+  }
+
+  const opts = () => ({ t: +$("t").value, kerf: +$("kerf").value, finger: +$("finger").value });
+  let last = null;
+
+  function update() {
+    let res, out;
+    try {
+      res = S.build(S.SHAPES[shape].build(state[shape]), opts());
+      out = S.toSVG(res, { sheetW: +$("sheetW").value, labels: $("labels").checked, title: `${S.SHAPES[shape].label}, ${$("t").value} mm` });
+    } catch (e) { $("warns").innerHTML = `<div class="warn">${e.message}</div>`; return; }
+    last = { res, out };
+    $("sheet").innerHTML = out.svg;
+    $("stats").textContent = `${res.panels.length} panels · layout ${out.W.toFixed(0)} × ${out.H.toFixed(0)} mm · angles between faces: ${res.angles.join("°, ")}°`;
+    $("warns").innerHTML = res.warnings.map((w) => `<div class="warn">⚠ ${w}</div>`).join("");
+    draw3D();
+    try { localStorage.setItem("solids-kit", JSON.stringify({ shape, state })); } catch (e) {}
+  }
+
+  ["t", "kerf", "finger", "sheetW", "labels"].forEach((id) => $(id).addEventListener("input", update));
+
+  function download(name, svg) {
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(new Blob([svg], { type: "image/svg+xml" }));
+    a.download = name; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+  }
+  $("dl").onclick = () => last && download(`${shape}-${$("t").value}mm.svg`, last.out.svg);
+  $("dlAll").onclick = () => {
+    // every shape, current sizes, stacked on one sheet
+    const parts = [];
+    let y = 0, W = 0;
+    for (const k in S.SHAPES) {
+      try {
+        const r = S.build(S.SHAPES[k].build(state[k]), opts());
+        const o = S.toSVG(r, { sheetW: +$("sheetW").value, labels: $("labels").checked });
+        const inner = o.svg.replace(/^[\s\S]*?<\/title>\n/, "").replace(/<\/svg>\s*$/, "");
+        parts.push(`<g transform="translate(0 ${y.toFixed(3)})"><text x="4" y="4" font-size="4" fill="#0000ff" font-family="Helvetica, Arial, sans-serif">${S.SHAPES[k].label}</text><g transform="translate(0 4)">${inner}</g></g>`);
+        y += o.H + 6; W = Math.max(W, o.W);
+      } catch (e) {}
+    }
+    const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${W.toFixed(3)}mm" height="${y.toFixed(3)}mm" viewBox="0 0 ${W.toFixed(3)} ${y.toFixed(3)}">\n${parts.join("\n")}\n</svg>\n`;
+    download(`solids-all-${$("t").value}mm.svg`, svg);
+  };
+
+  // ---------- 3D preview (flat-shaded, painter's algorithm) ----------
+  const cv = $("view"), ctx = cv.getContext("2d");
+  let yaw = 0.7, pitch = 0.45, spin = true;
+  function draw3D() {
+    if (!last) return;
+    const { verts, faces, normals } = last.res.solid;
+    const c = verts.reduce((s, v) => [s[0] + v[0], s[1] + v[1], s[2] + v[2]], [0, 0, 0]).map((x) => x / verts.length);
+    const r = Math.max(...verts.map((v) => Math.hypot(v[0] - c[0], v[1] - c[1], v[2] - c[2])));
+    const cy = Math.cos(yaw), sy = Math.sin(yaw), cp = Math.cos(pitch), sp = Math.sin(pitch);
+    const rot = (v) => {
+      const x = v[0] - c[0], y = v[1] - c[1], z = v[2] - c[2];
+      const x1 = x * cy - y * sy, y1 = x * sy + y * cy;      // turn about the vertical
+      return [x1, y1 * cp - z * sp, y1 * sp + z * cp];         // tilt toward the viewer
+    };
+    const W = cv.width, sc = (W * 0.36) / r;
+    const P = verts.map(rot);
+    const dark = matchMedia("(prefers-color-scheme: dark)").matches && document.documentElement.dataset.theme !== "light";
+    ctx.clearRect(0, 0, W, W);
+    const order = faces.map((f, i) => ({ f, i, z: f.reduce((s, k) => s + P[k][1], 0) / f.length })).sort((a, b) => b.z - a.z);
+    const L = [0.35, -0.6, 0.72];
+    for (const { f, i } of order) {
+      const n = rot([normals[i][0] + c[0], normals[i][1] + c[1], normals[i][2] + c[2]]);
+      if (n[1] > 0.02) continue; // facing away
+      const lit = 0.45 + 0.55 * Math.max(0, n[0] * L[0] + n[1] * L[1] + n[2] * L[2]);
+      const base = dark ? [120, 170, 140] : [205, 170, 120];  // birch-ish
+      ctx.fillStyle = `rgb(${base.map((b) => Math.round(b * lit)).join(",")})`;
+      ctx.strokeStyle = dark ? "#0d100e" : "#5a4630"; ctx.lineWidth = 1.5;
+      ctx.beginPath();
+      f.forEach((k, j) => { const x = W / 2 + P[k][0] * sc, y = W / 2 - P[k][2] * sc; j ? ctx.lineTo(x, y) : ctx.moveTo(x, y); });
+      ctx.closePath(); ctx.fill(); ctx.stroke();
+    }
+  }
+  let drag = null;
+  cv.addEventListener("pointerdown", (e) => { drag = [e.clientX, e.clientY]; spin = false; cv.setPointerCapture(e.pointerId); });
+  cv.addEventListener("pointermove", (e) => {
+    if (!drag) return;
+    yaw += (e.clientX - drag[0]) * 0.01; pitch = Math.max(-1.4, Math.min(1.4, pitch + (e.clientY - drag[1]) * 0.01));
+    drag = [e.clientX, e.clientY]; draw3D();
+  });
+  cv.addEventListener("pointerup", () => { drag = null; });
+  (function tick() { if (spin) { yaw += 0.006; draw3D(); } requestAnimationFrame(tick); })();
+
+  drawParams(); update();
+})();
+</script>
+</body>
+</html>
